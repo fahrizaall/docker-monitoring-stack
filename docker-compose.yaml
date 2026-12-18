@@ -1,0 +1,197 @@
+services:
+  loki-init:
+    image: busybox
+    container_name: loki-init
+    command: ["sh", "-c", "chown -R 10001:10001 /data"]
+    volumes:
+      - loki-data:/data
+    networks:
+      - monitoring
+    restart: "no"
+
+  # -------------------------
+  # Log storage
+  # -------------------------
+  loki:
+    image: grafana/loki:3.7
+    container_name: loki
+    restart: unless-stopped
+
+    command:
+      - -config.file=/etc/loki/config.yaml
+
+    volumes:
+      - ./loki/config.yaml:/etc/loki/config.yaml:ro
+      - loki-data:/data
+
+    depends_on:
+      loki-init:
+        condition: service_completed_successfully
+
+    networks:
+      - monitoring
+
+    # Do NOT expose Loki publicly.
+    # Alloy and Grafana access it through the Docker network.
+    expose:
+      - "3100"
+
+    mem_limit: 512m
+    cpus: 0.50
+
+  # -------------------------
+  # Log collector
+  # -------------------------
+  alloy:
+    image: grafana/alloy:v1.18.0
+    container_name: alloy
+    restart: unless-stopped
+
+    command:
+      - run
+      - /etc/alloy/config.alloy
+      - --storage.path=/var/lib/alloy/data
+
+    volumes:
+      - ./alloy/config.alloy:/etc/alloy/config.alloy:ro
+
+      # Alloy needs to read application logs from the HOST.
+      # Change this path to your actual log directory.
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+      # Alloy stores file positions here.
+      - alloy-data:/var/lib/alloy/data
+
+    depends_on:
+      - loki
+
+    networks:
+      - monitoring
+
+    mem_limit: 256m
+    cpus: 0.25
+
+  # -------------------------
+  # Visualization
+  # -------------------------
+  grafana:
+    image: grafana/grafana:12.4.0
+    container_name: grafana
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:3200:3000"
+
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD}
+
+      GF_USERS_ALLOW_SIGN_UP: "false"
+      GF_USERS_ALLOW_ORG_CREATE: "false"
+
+      GF_AUTH_ANONYMOUS_ENABLED: "false"
+
+      # GF_SERVER_DOMAIN: ${GRAFANA_DOMAIN}
+      # GF_SERVER_ROOT_URL: https://${GRAFANA_DOMAIN}/
+
+    volumes:
+      - grafana-data:/var/lib/grafana
+
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+
+    depends_on:
+      - loki
+
+    networks:
+      - monitoring
+
+    # Grafana itself should NOT be directly exposed to the internet.
+    # Front it with a reverse proxy that's on this same "monitoring"
+    # network (or a shared external network) so it can actually reach
+    # this container.
+    expose:
+      - "3000"
+
+    mem_limit: 384m
+    cpus: 0.50
+
+    healthcheck:
+      test:
+        [
+          "CMD-SHELL",
+          "wget --no-verbose --tries=1 --spider http://localhost:3000/api/health || exit 1"
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 30s
+
+
+  # -------------------------
+  # Metrics storage
+  # -------------------------
+  prometheus:
+    image: prom/prometheus:v3.15.0
+    container_name: prometheus
+    restart: unless-stopped
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=15d
+      - --web.enable-lifecycle
+    volumes:
+      - ./prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    networks:
+      - monitoring
+
+    mem_limit: 768m
+    cpus: 0.50
+
+  # -------------------------
+  # Docker container metrics
+  # -------------------------
+  cadvisor:
+    image: gcr.io/cadvisor/cadvisor:v0.55.1
+    container_name: cadvisor
+    restart: unless-stopped
+    privileged: true
+    devices:
+      - /dev/kmsg:/dev/kmsg
+    volumes:
+      - /:/rootfs:ro
+      - /var/run:/var/run:ro
+      - /sys:/sys:ro
+      - /var/lib/docker:/var/lib/docker:ro
+      - /dev/disk:/dev/disk:ro
+    networks:
+      - monitoring
+
+    mem_limit: 384m
+    cpus: 0.50
+
+  # -------------------------
+  # Host machine metrics
+  # -------------------------
+  node-exporter:
+    image: quay.io/prometheus/node-exporter:v1.9.1
+    container_name: node-exporter
+    restart: unless-stopped
+    pid: host
+    command:
+      - --path.rootfs=/host
+    volumes:
+      - /:/host:ro,rslave
+    networks:
+      - monitoring
+
+    mem_limit: 64m
+
+volumes:
+  loki-data:
+  alloy-data:
+  grafana-data:
+  prometheus_data:
+
+networks:
+  monitoring:
+    driver: bridge

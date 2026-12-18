@@ -1,0 +1,49 @@
+
+global:
+  scrape_interval: 15s
+  evaluation_interval: 15s
+
+scrape_configs:
+  # Prometheus itself
+  - job_name: prometheus
+    static_configs:
+      - targets:
+          - prometheus:9090
+
+  # Loki internal metrics
+  - job_name: loki
+    static_configs:
+      - targets:
+          - loki:3100
+
+  # Grafana internal metrics
+  - job_name: grafana
+    static_configs:
+      - targets:
+          - grafana:3000
+
+  # Alloy internal metrics
+  - job_name: alloy
+    static_configs:
+      - targets:
+          - alloy:12345
+
+  # Docker container metrics
+  - job_name: cadvisor
+    static_configs:
+      - targets:
+          - cadvisor:8080
+
+  # Linux host metrics
+  - job_name: node-exporter
+    static_configs:
+      - targets:
+          - node-exporter:9100
+
+  # Application metrics (optional)
+  # Enable when your application exposes /metrics.
+  # - job_name: application
+  #   metrics_path: /metrics
+  #   static_configs:
+  #     - targets:
+  #         - my-app:3000
